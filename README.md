@@ -249,12 +249,34 @@ at block 0 at their canonical addresses:
 | SimpleAccount v0.6 implementation | `0x8ABB13360b87Be5EEb1B98647A016adD927a136c` |
 | Deterministic CREATE2 deployer | `0x4e59b44847b379578588920cA78FbF26c0B4956C` |
 
-v0.6 is used rather than v0.7 because it is the version that works under the full
-ERC-7562 validation rules. v0.6 keeps `simulateValidation` on the EntryPoint, so bundlers
-simulate against the real contract. v0.7 moved simulation into a separate
-`EntryPointSimulations` that bundlers inject with a state override; because that is
-*deployed* bytecode its constructor never runs, leaving its `senderCreator` immutable at
-zero, so deploying an account through `initCode` fails with `AA13` in safe mode.
+#### Why EntryPoint v0.6 and not v0.7
+
+The aim is to run **both** bundlers under the full ERC-7562 validation rules. On v0.7
+neither one can do that, for a different reason each — but both reasons come from the same
+design change. v0.6 keeps `simulateValidation` on the EntryPoint itself, so a bundler
+simulates against the real deployed contract. v0.7 moved simulation into a separate
+`EntryPointSimulations`, which each bundler has to graft onto the chain itself, and that
+grafting is what breaks:
+
+- **rundler** injects `ENTRY_POINT_SIMULATIONS_V0_7_DEPLOYED_BYTECODE` at the EntryPoint
+  address with a state override. That is *deployed* bytecode, so its constructor never
+  runs and its `senderCreator` immutable is left at zero. `createSender` is then called on
+  `0x0000…0000`, returns nothing, and the EntryPoint reports
+  `AA13 initCode failed or OOG`.
+- **alto** drives simulation through v0.7's `delegateAndRevert`, which by design always
+  reverts, carrying the result in `DelegateAndRevert(bool,bytes)`. alto does not have that
+  error in its ABI and fails to decode its own reply:
+  `Encoded error signature "0x99410554" not found on ABI`. The payload actually decodes to
+  `success = true` — the simulation worked; only the decoding failed.
+
+Neither failure is caused by the chain state. Against v0.7, calling `handleOps` directly on
+the real EntryPoint runs the whole `SenderCreator -> factory -> CREATE2 -> initialize`
+sequence correctly; predeploying the full 52-contract reference environment instead of the
+five contracts above changes nothing; and replaying alto's exact call by hand
+(`debug_traceCall`, no `gas`, `from: 0x0`) returns a normal `ValidationResult`.
+
+On v0.6 there is no override and no unset immutable, so both bundlers validate against the
+real EntryPoint and safe mode works.
 
 The bundler listens on the `bundler` service (`alto` on port 4337, `rundler` on 3000);
 `builder-playground` prints its URL on startup, and `builder-playground port bundler http`
